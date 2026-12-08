@@ -8,22 +8,6 @@ homepage = "https://atlasnative.com"
 build = "scripts/winfsp-build.rs"
 default-run = "atlas"
 
-[[example]]
-name = "preview_review"
-required-features = ["perf-log"]
-
-[[example]]
-name = "zip_docx_diagnostic"
-required-features = ["ui-lab"]
-
-[[example]]
-name = "miller_conversion_diagnostic"
-required-features = ["ui-lab", "perf-log"]
-
-[[example]]
-name = "preview_compat_diagnostic"
-required-features = ["ui-lab", "rar"]
-
 [workspace]
 members = [
     ".",
