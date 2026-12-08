@@ -1,0 +1,93 @@
+name: Windows installer (per-user)
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-installer-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ATLAS_VERSION: "0.1.10"
+  CARGO_TERM_COLOR: never
+  CARGO_NET_OFFLINE: "true"
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Install Rust toolchain from rust-toolchain.toml
+        run: |
+          rustup toolchain install 1.97.1 --profile minimal --component rustfmt --component clippy
+          rustup show active-toolchain
+          rustc -V
+          cargo -V
+
+      - name: Recover licensed Icons8 artwork from the official Linux binary
+        run: |
+          $name = "atlas-$env:ATLAS_VERSION-linux-x86_64"
+          $url = "https://github.com/neondeex/atlas-filemanager/releases/download/v$env:ATLAS_VERSION/$name.tar.gz"
+          $tgz = Join-Path $env:RUNNER_TEMP "$name.tar.gz"
+          Invoke-WebRequest -Uri $url -OutFile $tgz
+          $hash = (Get-FileHash -LiteralPath $tgz -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($hash -ne 'abb3ade00df3b15bcfad5387e4a7e4a3e406666664fb107710ec580532798072') {
+            throw "Linux archive SHA-256 mismatch: $hash"
+          }
+          & "$env:SystemRoot\System32\tar.exe" -xzf $tgz -C $env:RUNNER_TEMP "$name/bin/atlas"
+          if ($LASTEXITCODE -ne 0) { throw "tar failed ($LASTEXITCODE)" }
+          python scripts/recover-licensed-artwork.py (Join-Path $env:RUNNER_TEMP "$name/bin/atlas")
+          if ($LASTEXITCODE -ne 0) { throw "Artwork recovery failed ($LASTEXITCODE)" }
+
+      - name: Show build tools
+        run: |
+          python --version
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          Get-ChildItem "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName
+
+      - name: Build Windows installer
+        env:
+          ATLAS_RELEASE_VERSION: ${{ env.ATLAS_VERSION }}
+          ATLAS_SOURCE_URL: https://github.com/${{ github.repository }}/tree/${{ github.sha }}
+        run: |
+          ./scripts/build-windows-installer.ps1 -Version $env:ATLAS_VERSION
+          $exe = "target/installer/AtlasSetup-$env:ATLAS_VERSION.exe"
+          if (-not (Test-Path -LiteralPath $exe)) { throw "Installer not produced: $exe" }
+          $hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  AtlasSetup-$env:ATLAS_VERSION.exe" | Set-Content -LiteralPath "$exe.sha256" -NoNewline -Encoding ascii
+          Get-Content -LiteralPath "$exe.sha256"
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: AtlasSetup-${{ env.ATLAS_VERSION }}-peruser
+          path: |
+            target/installer/AtlasSetup-*.exe
+            target/installer/AtlasSetup-*.exe.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish GitHub Release (anonymous download)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $exe = "target/installer/AtlasSetup-$env:ATLAS_VERSION.exe"
+          $tag = "v$env:ATLAS_VERSION-peruser.${{ github.run_number }}.${{ github.run_attempt }}"
+          $notes = "Per-user (no admin) build of Atlas $env:ATLAS_VERSION from commit $env:GITHUB_SHA. Search service removed. Run: $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
+          gh release create $tag $exe "$exe.sha256" --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "Atlas $env:ATLAS_VERSION per-user (build ${{ github.run_number }})" --notes $notes --latest
+          if ($LASTEXITCODE -ne 0) { throw "gh release create failed ($LASTEXITCODE)" }

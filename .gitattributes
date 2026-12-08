@@ -1,0 +1,3 @@
+# Keep every file byte-for-byte: vendor-registry/*/.cargo-checksum.json and
+# legal/*.json hashes must match the release source exactly.
+* -text
